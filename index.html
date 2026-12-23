@@ -9,7 +9,8 @@
 <style>
 :root{color-scheme:dark;--bg:#1b111e;--panel:#2d1f31;--ink:#f6ece2;--soft:#c9b8c2;--g:#5fdc7a;--r:#ff5a4f;--bone:#d8cabb}
 *{box-sizing:border-box;min-width:0}
-html,body{height:100%}
+html,body{height:100%;overscroll-behavior:none}
+body.touch main{touch-action:none}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Saira,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
 h1,h2{font-family:"Saira Stencil One",Impact,sans-serif;font-weight:400;margin:0;line-height:1.05}
 header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:8px 16px}
@@ -247,7 +248,8 @@ function crush(t) {            // caught by a wall: lose 1 health and get shoved
 // ---------- Match flow ----------
 const makeTank = i => ({
   i, x: i ? W - C * 1.5 : C * 1.5, y: i ? H - C * 1.5 : C * 1.5, a: i ? Math.PI : 0,
-  hp: CONFIG.tank.hp, cool: 0, grace: 0, boost: 0, shield: false, triple: 0, ammo: CONFIG.ammo.max, reload: 0, infinite: 0, roll: 0, trail: 0, flash: 0
+  hp: CONFIG.tank.hp, cool: 0, grace: 0, boost: 0, shield: false, triple: 0, ammo: CONFIG.ammo.max, reload: 0, infinite: 0, roll: 0, trail: 0, flash: 0,
+  spin: 0, drive: 0, side: 0, vx: 0, vy: 0, w: 0
 });
 function newRound() {
   tanks = [makeTank(0), makeTank(1)];
@@ -346,23 +348,42 @@ const turnTo = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from)
 function moveTank(t, dt) {
   const on = key => keySets(t.i).some(k => held.has(k[key])) ? 1 : 0;
   let turn = on('right') - on('left'), go = on('up') - on('down');
-  if (usesStick(t.i) && stick.on) {        // point the stick where you want to go
-    const off = turnTo(t.a, stick.a);
-    turn = clamp(off * 8, -1, 1); go = Math.abs(off) < 0.7 ? stick.push : 0;
-  }
-  t.a += turn * CONFIG.tank.turn * dt;
+  if (usesStick(t.i) && !turn && !go) [turn, go] = steer(t, dt); else t.spin = t.drive = 0;
+  const x0 = t.x, y0 = t.y;
+  t.w = turn * CONFIG.tank.turn; t.a += t.w * dt; t.vx = t.vy = 0;
   if (!go) return;
   const d = go * (go < 0 ? CONFIG.tank.reverse : 1) * CONFIG.tank.speed * (t.boost ? CONFIG.power.boost : 1) * dt;
   t.x += Math.cos(t.a) * d; t.y += Math.sin(t.a) * d;
   pushOut(t);
+  t.vx = (t.x - x0) / dt; t.vy = (t.y - y0) / dt;     // real speed, after any wall
   leaveTrail(t, d);
+}
+// Point the stick where you want to go. The tank swings round without overshooting
+// and slows through the turn instead of stopping and starting again.
+function steer(t, dt) {
+  let turn = 0, go = 0;
+  if (stick.on) {
+    let off = turnTo(t.a, stick.a);
+    if (Math.abs(off) > 2.4) { t.side ||= Math.sign(off) || 1; off = t.side * Math.abs(off); }   // about-turn: pick a side and keep it
+    else t.side = 0;
+    turn = clamp(off * 3, -1, 1); go = stick.push * Math.max(0, Math.cos(off));
+  }
+  t.spin += (turn - t.spin) * Math.min(1, dt * 36);
+  t.drive += (go - t.drive) * Math.min(1, dt * 14);
+  if (!stick.on && Math.abs(t.spin) < 0.01) t.spin = 0;
+  if (!stick.on && t.drive < 0.01) t.drive = 0;
+  return [t.spin, t.drive];
 }
 function leaveTrail(t, d) {
   t.roll += d; t.trail += Math.abs(d);
   if (t.trail > 7) { t.trail = 0; marks.push({ x: t.x, y: t.y, a: t.a, life: CONFIG.treadLife }); }
 }
-function glide(t, to, dt) {    // ease a remotely driven tank towards its last known place
-  const k = Math.min(1, dt * 22), dx = (to.x - t.x) * k, dy = (to.y - t.y) * k;
+function glide(t, to, dt) {    // ease a remotely driven tank towards where it should be by now
+  if ((to.age = (to.age || 0) + dt) < 0.2) {          // carry on at its reported speed between messages
+    to.x += (to.vx || 0) * dt; to.y += (to.vy || 0) * dt; to.a += (to.w || 0) * dt;
+    pushOut(to);
+  }
+  const k = Math.min(1, dt * 14), dx = (to.x - t.x) * k, dy = (to.y - t.y) * k;
   if (Math.hypot(to.x - t.x, to.y - t.y) > 90) { t.x = to.x; t.y = to.y; t.a = to.a; return; }
   t.x += dx; t.y += dy; t.a += turnTo(t.a, to.a) * k;
   leaveTrail(t, dx * Math.cos(t.a) + dy * Math.sin(t.a));
@@ -443,7 +464,7 @@ function bounce(s) {
     s.dead = true;
     if (--bricks[id] <= 0) { delete bricks[id]; grid[y][x] = EMPTY; fx('smash', x * C + C / 2, y * C + C / 2); }
     else fx('chip', s.x, s.y);
-    paintArena(); return;
+    paintArena(x, y); return;
   }
   if (s.left-- <= 0) { s.dead = true; fx('fizzle', s.x, s.y); return; }
   fx('ping', s.x, s.y);
@@ -555,27 +576,43 @@ const sound = {
 // ---------- Drawing ----------
 const canvas = $('game'), ctx = canvas.getContext('2d');
 const arena = document.createElement('canvas'); arena.width = W * 2; arena.height = H * 2;
-let view = 1;
+let view = 1, sharpness = 2;
+// If a phone can't keep up, draw a little less sharply. If that doesn't help, put it back.
+const pace = { sum: 0, n: 0, before: 0, done: false };
+function watchPace(ms) {
+  if (pace.done || phase !== 'play' || paused || ms > 200) { pace.sum = pace.n = 0; return; }
+  pace.sum += ms;
+  if (++pace.n < 60) return;
+  const avg = pace.sum / pace.n; pace.sum = pace.n = 0;
+  if (pace.before && avg > pace.before * 0.85) { sharpness = Math.min(2, sharpness + 0.5); pace.done = true; resize(); return; }
+  pace.before = 0;
+  if (avg > 22 && sharpness > 1) { pace.before = avg; sharpness -= 0.5; resize(); }
+}
 function resize() {
   const s = getComputedStyle($('stage')), box = $('stage');
   const w = box.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight), h = box.clientHeight - parseFloat(s.paddingBottom);
-  const k = Math.max(0.1, Math.min(w / W, h / H)), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const k = Math.max(0.1, Math.min(w / W, h / H)), dpr = Math.min(window.devicePixelRatio || 1, sharpness);
   canvas.style.width = W * k + 'px'; canvas.style.height = H * k + 'px';
   canvas.width = Math.round(W * k * dpr); canvas.height = Math.round(H * k * dpr);
   view = canvas.width / W;
 }
-function paintArena() {        // redrawn only when the map changes
+function paintArena(bx, by) {  // redrawn only when the map changes; with a cell, just the area around it
   const c = arena.getContext('2d'); c.setTransform(2, 0, 0, 2, 0, 0);
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+  const part = bx !== undefined;
+  const x0 = part ? Math.max(0, bx - 2) : 0, x1 = part ? Math.min(COLS, bx + 3) : COLS;
+  const y0 = part ? Math.max(0, by - 2) : 0, y1 = part ? Math.min(ROWS, by + 3) : ROWS;
+  c.save();
+  if (part) { c.beginPath(); c.rect((bx - 1) * C, (by - 1) * C, C * 3, C * 3); c.clip(); }
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
     c.fillStyle = (x + y) % 2 ? '#35243a' : '#322136'; c.fillRect(x * C, y * C, C, C);
     if ((x * 7 + y * 13) % 5 === 0) { c.fillStyle = '#412d46'; c.fillRect(x * C + (x * 11 % 28) + 4, y * C + (y * 17 % 28) + 4, 5, 3); }
   }
   c.fillStyle = '#1d1220';     // cast shadows, light from the top left
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (grid[y][x]) {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (grid[y][x]) {
     c.beginPath(); c.moveTo(x * C, y * C + C); c.lineTo(x * C + 8, y * C + C + 8); c.lineTo(x * C + C + 8, y * C + C + 8);
     c.lineTo(x * C + C + 8, y * C + 8); c.lineTo(x * C + C, y * C); c.fill();
   }
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
     const v = grid[y][x], X = x * C, Y = y * C;
     if (v === WALL) {
       c.fillStyle = '#d8cabb'; c.fillRect(X, Y, C, C);
@@ -597,6 +634,7 @@ function paintArena() {        // redrawn only when the map changes
       }
     }
   }
+  c.restore();
 }
 function drawTank(c, t) {      // green has a round turret, red a square one
   const s = SKIN[t.i];
@@ -639,7 +677,16 @@ function label(text, size, dy = 0) {
   ctx.lineJoin = 'round'; ctx.lineWidth = size / 5; ctx.strokeStyle = '#1b111e'; ctx.strokeText(text, W / 2, H / 2 + dy);
   ctx.fillStyle = '#ffffff'; ctx.fillText(text, W / 2, H / 2 + dy);
 }
+// Physics runs in fixed steps, so draw each thing part-way between its last two steps.
+let blend = 1;
+const tanksNow = () => tanks, shellsNow = () => shells;
+const remember = () => { for (const o of [...tanks, ...shells]) { o.ox = o.x; o.oy = o.y; o.oa = o.a; } };
+function eased(o) {
+  if (o.ox === undefined || Math.hypot(o.x - o.ox, o.y - o.oy) > 20) return o;
+  return { ...o, x: o.ox + (o.x - o.ox) * blend, y: o.oy + (o.y - o.oy) * blend, a: o.oa + (o.a - o.oa) * blend };
+}
 function draw(now) {
+  const tanks = tanksNow().map(eased), shells = shellsNow().map(eased);
   ctx.setTransform(view, 0, 0, view, 0, 0);
   ctx.fillStyle = '#1b111e'; ctx.fillRect(0, 0, W, H);
   if (shake > 0 && !calm.matches && !paused) ctx.translate(rand(-shake, shake) / 2, rand(-shake, shake) / 2);
@@ -727,7 +774,8 @@ function aimStick(e) {
 }
 $('stick').addEventListener('pointerdown', e => { e.preventDefault(); $('stick').setPointerCapture(e.pointerId); aimStick(e); });
 $('stick').addEventListener('pointermove', e => { if ($('stick').hasPointerCapture(e.pointerId)) aimStick(e); });
-for (const n of ['pointerup', 'pointercancel']) {
+for (const id of ['stick', 'shoot']) $(id).addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // no zoom, scroll or text selection
+for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   $('stick').addEventListener(n, () => { stick.on = false; stick.push = 0; $('knob').style.transform = ''; });
   $('shoot').addEventListener(n, () => { stick.fire = false; $('shoot').classList.remove('down'); });
 }
@@ -856,6 +904,8 @@ async function enter(role, code) {
 }
 const myPeer = () => net.room?.peers().find(p => p.sameTab)?.peer;
 function sendCommand(name) { net.cmd = [net.cmd[0] + 1, name]; sendState(); }
+const motion = t => [Math.round(t.vx), Math.round(t.vy), Math.round(t.w * 100)];
+const heading = (vx, vy, w) => ({ vx: num(vx || 0, -400, 400), vy: num(vy || 0, -400, 400), w: num((w || 0) / 100, -9, 9), age: 0 });
 function sendState() {
   if (!net.room) return;
   net.sent = performance.now(); net.tick++;
@@ -863,7 +913,7 @@ function sendState() {
   if (net.role === 'host') { out.g = net.peer; out.s = net.peer ? snapshot() : null; }
   else {
     const t = tanks[1];
-    out.i = [Math.round(t.x * 10), Math.round(t.y * 10), Math.round(t.a * 1000), net.epoch, wantsFire(1) ? 1 : 0, net.taps, ...net.cmd];
+    out.i = [Math.round(t.x * 10), Math.round(t.y * 10), Math.round(t.a * 1000), net.epoch, wantsFire(1) ? 1 : 0, net.taps, ...net.cmd, ...motion(t)];
   }
   net.room.presence(out).catch(() => {});
 }
@@ -871,13 +921,13 @@ function sendState() {
 // -- host side --
 function holdRemote(t) {       // the host has placed the guest's tank: older reports no longer count
   if (net.role !== 'host' || t.i !== 1) return;
-  net.epoch++; net.target = { x: t.x, y: t.y, a: t.a }; net.wantFire = false;
+  net.epoch++; net.target = { x: t.x, y: t.y, a: t.a }; net.aim = t.a; net.wantFire = false;
 }
 function followRemote(t, dt) { if (net.target) glide(t, net.target, dt); }
 function remoteFires(t) {
   if (!net.held && !net.wantFire) return false;
   if (t.cool > 0) return false;
-  net.wantFire = false; t.a = net.target.a;
+  net.wantFire = false; t.a = net.aim;
   return true;
 }
 function hearGuest(p) {
@@ -885,7 +935,7 @@ function hearGuest(p) {
   if (d.role !== 'guest' || !Array.isArray(d.i)) return;
   if (net.peer && p.peer !== net.peer) return;        // room is full
   net.heard = performance.now();
-  const [x, y, a, epoch, fireHeld, taps, cmdId, cmd] = d.i;
+  const [x, y, a, epoch, fireHeld, taps, cmdId, cmd, vx, vy, w] = d.i;
   if (!net.peer) {             // someone arrived, or came back
     net.peer = p.peer; net.seenTaps = taps; net.seenCmd = cmdId; net.held = false;
     if (phase === 'menu') newMatch();
@@ -894,10 +944,10 @@ function hearGuest(p) {
     return;
   }
   if (epoch === net.epoch && phase === 'play') {
-    const to = { x: num(x / 10, 0, W), y: num(y / 10, 0, H), a: num(a / 1000, -1e6, 1e6) };
+    const to = { x: num(x / 10, 0, W), y: num(y / 10, 0, H), a: num(a / 1000, -1e6, 1e6), ...heading(vx, vy, w) };
     const jump = Math.hypot(to.x - net.target.x, to.y - net.target.y);
     if (jump > 150) holdRemote(tanks[1]);             // impossible move: put the tank back
-    else if (!solid(Math.floor(to.x / C), Math.floor(to.y / C))) { pushOut(to); net.target = to; }
+    else if (!solid(Math.floor(to.x / C), Math.floor(to.y / C))) { pushOut(to); net.target = to; net.aim = to.a; }
   }
   net.held = !!fireHeld;
   if (taps !== net.seenTaps) { net.seenTaps = taps; if (phase === 'play') net.wantFire = true; }
@@ -921,7 +971,7 @@ function snapshot() {
   fxLog = fxLog.filter(f => now - f.at < 700).slice(-24);
   return [PHASES.indexOf(phase), paused ? 1 : 0, r(timer * 100), round, scores[0], scores[1], Math.max(0, BANNERS.indexOf(banner)),
     closed, r(closeTimer * 100), warned ? 1 : 0, net.epoch, packGrid(),
-    tanks.map(t => [r(t.x * 10), r(t.y * 10), r(t.a * 1000), t.hp, r(t.boost * 100), t.shield ? 1 : 0, t.triple, t.ammo, r(t.reload * 100), r(t.infinite * 100), t.flash > 0 ? 1 : 0]),
+    tanks.map(t => [r(t.x * 10), r(t.y * 10), r(t.a * 1000), t.hp, r(t.boost * 100), t.shield ? 1 : 0, t.triple, t.ammo, r(t.reload * 100), r(t.infinite * 100), t.flash > 0 ? 1 : 0, ...(phase === 'play' ? motion(t) : [0, 0, 0])]),
     shells.slice(-90).map(s => [s.id, r(s.x), r(s.y), r(Math.atan2(s.vy, s.vx) * 1000), s.owner]),
     powers.map(p => [r(p.x), r(p.y), Object.keys(POWER).indexOf(p.kind)]),
     fxLog.map(f => f.row)];
@@ -942,12 +992,12 @@ function hearHost(p) {
   if (phase === 'count' && was !== 'count') { marks = []; bits = []; shells = []; }
   if (gridText !== net.gridText && typeof gridText === 'string' && gridText.length === COLS * ROWS / 3) unpackGrid(gridText);
   tanks.forEach((t, i) => {
-    const [x, y, a, hp, boost, shield, triple, ammo, reload, infinite, flash] = ts[i];
+    const [x, y, a, hp, boost, shield, triple, ammo, reload, infinite, flash, vx, vy, w] = ts[i];
     const at = { x: num(x / 10, 0, W), y: num(y / 10, 0, H), a: num(a / 1000, -1e6, 1e6) };
     Object.assign(t, { hp: num(hp, 0, 9), boost: num(boost / 100, 0, 99), shield: !!shield, triple: num(triple, 0, 9), ammo: num(ammo, 0, 99),
       reload: num(reload / 100, 0, 99), infinite: num(infinite / 100, 0, 99), flash: flash ? 0.07 : 0 });
-    if (i === 0) net.target = at;
-    if (epoch !== net.epoch) Object.assign(t, at);
+    if (epoch !== net.epoch) Object.assign(t, at, { spin: 0, drive: 0 });
+    if (i === 0) net.target = { ...at, ...heading(vx, vy, w) };
   });
   net.epoch = num(epoch, 0, 1e9);
   const old = new Map(shells.map(s => [s.id, s]));
@@ -1053,10 +1103,12 @@ hot?.ready?.(d => { if (d?.scores && phase === 'menu') { scores = d.scores; roun
 
 let last = performance.now(), bank = 0;
 function frame(now) {
+  watchPace(now - last);
   const dt = Math.min((now - last) / 1000, 0.1); last = now;
   if (!paused) {
     bank += dt;
-    while (bank >= CONFIG.step) { (net.role === 'guest' ? guestStep : step)(CONFIG.step); bank -= CONFIG.step; }
+    while (bank >= CONFIG.step) { remember(); (net.role === 'guest' ? guestStep : step)(CONFIG.step); bank -= CONFIG.step; }
+    blend = bank / CONFIG.step;
     if (phase === 'play' && net.role !== 'guest') finishRound();       // checked once per frame, so a double kill is a draw
   }
   watchNet(now);
