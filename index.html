@@ -63,7 +63,10 @@ kbd{font:600 15px/1 Saira,system-ui,sans-serif;display:inline-grid;place-items:c
 .box{display:flex;flex-direction:column}.box>.hint{order:9}#intro{margin-top:0}#menu{margin-top:4px}
 #pad{display:none}
 body.touch #pad.live{display:block}
-#stick,#shoot{position:fixed;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;border-radius:50%;z-index:1}
+#zone{position:fixed;left:0;top:70px;bottom:0;width:52%;z-index:1}
+#stick{pointer-events:none}
+#zone,#stick,#shoot{touch-action:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#stick,#shoot{position:fixed;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;border-radius:50%;z-index:1}
 #stick{left:max(10px,env(safe-area-inset-left,0px));bottom:16px;width:136px;height:136px;background:#6d5a7255;border:3px solid #d8cabb88}
 #knob{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px;border-radius:50%;background:var(--bone);box-shadow:0 4px 0 #8f7f74;pointer-events:none}
 #shoot{right:max(16px,env(safe-area-inset-right,0px));bottom:28px;width:104px;height:104px;min-height:0;padding:0;background:#ffd23fdd;color:#2a1b2c;font-size:20px;box-shadow:0 5px 0 #a8811a}
@@ -107,7 +110,7 @@ body.touch #pad.live{display:block}
   </div>
   <p class="hint">P pauses, M mutes. Start match is for two players on one keyboard.</p>
 </div></div>
-<div id="pad"><div id="stick" aria-label="Steering stick"><div id="knob"></div></div><button id="shoot">Fire</button></div>
+<div id="pad"><div id="zone"></div><div id="stick" aria-label="Steering stick"><div id="knob"></div></div><button id="shoot">Fire</button></div>
 
 <script>
 // ---------- Tunable values ----------
@@ -379,7 +382,7 @@ function leaveTrail(t, d) {
   if (t.trail > 7) { t.trail = 0; marks.push({ x: t.x, y: t.y, a: t.a, life: CONFIG.treadLife }); }
 }
 function glide(t, to, dt) {    // ease a remotely driven tank towards where it should be by now
-  if ((to.age = (to.age || 0) + dt) < 0.2) {          // carry on at its reported speed between messages
+  if ((to.age = (to.age || 0) + dt) < 0.1) {          // carry on at its reported speed between messages
     to.x += (to.vx || 0) * dt; to.y += (to.vy || 0) * dt; to.a += (to.w || 0) * dt;
     pushOut(to);
   }
@@ -765,18 +768,34 @@ $('go').addEventListener('click', () => {
 // Touch: a stick that points the tank, and a fire button.
 if (matchMedia('(hover:none) and (pointer:coarse)').matches) document.body.classList.add('touch');
 addEventListener('touchstart', () => { if (!document.body.classList.contains('touch')) document.body.classList.add('touch'); }, { passive: true });
-function letGo() { stick.on = stick.fire = stick.tap = false; stick.push = 0; $('knob').style.transform = ''; $('shoot').classList.remove('down'); }
+// The stick centres itself wherever the thumb lands, so any push goes the way you push.
+let baseX = 0, baseY = 0;
+function dropStick() { stick.on = false; stick.push = 0; $('stick').style.transform = $('knob').style.transform = ''; }
+function letGo() { dropStick(); stick.fire = stick.tap = false; $('shoot').classList.remove('down'); }
 function aimStick(e) {
-  const b = $('stick').getBoundingClientRect(), dx = e.clientX - b.left - b.width / 2, dy = e.clientY - b.top - b.height / 2;
-  const d = Math.hypot(dx, dy), max = b.width / 2 - 14, k = Math.min(1, max / (d || 1));
-  stick.on = d > 12; stick.a = Math.atan2(dy, dx); stick.push = clamp(d / max * 1.2, 0, 1);
-  $('knob').style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+  const max = 54;
+  let dx = e.clientX - baseX, dy = e.clientY - baseY, d = Math.hypot(dx, dy);
+  if (d > max) {               // thumb went past the edge: the stick follows it
+    baseX += dx * (1 - max / d); baseY += dy * (1 - max / d);
+    dx *= max / d; dy *= max / d; d = max;
+  }
+  stick.on = d > 10; stick.push = clamp(d / max * 1.2, 0, 1);
+  if (stick.on) stick.a = Math.atan2(dy, dx);
+  $('stick').style.transform = '';
+  const b = $('stick').getBoundingClientRect();
+  $('stick').style.transform = `translate(${baseX - b.left - b.width / 2}px, ${baseY - b.top - b.height / 2}px)`;
+  $('knob').style.transform = `translate(${dx}px, ${dy}px)`;
 }
-$('stick').addEventListener('pointerdown', e => { e.preventDefault(); $('stick').setPointerCapture(e.pointerId); aimStick(e); });
-$('stick').addEventListener('pointermove', e => { if ($('stick').hasPointerCapture(e.pointerId)) aimStick(e); });
-for (const id of ['stick', 'shoot']) $(id).addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // no zoom, scroll or text selection
+let thumb = null;
+$('zone').addEventListener('pointerdown', e => {
+  if (thumb !== null && $('zone').hasPointerCapture(thumb)) return;      // one thumb steers
+  e.preventDefault(); thumb = e.pointerId; $('zone').setPointerCapture(thumb);
+  baseX = e.clientX; baseY = e.clientY; aimStick(e);
+});
+$('zone').addEventListener('pointermove', e => { if (e.pointerId === thumb) aimStick(e); });
+for (const id of ['zone', 'shoot']) $(id).addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // no zoom, scroll or text selection
 for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  $('stick').addEventListener(n, () => { stick.on = false; stick.push = 0; $('knob').style.transform = ''; });
+  $('zone').addEventListener(n, e => { if (e.pointerId === thumb) { thumb = null; dropStick(); } });
   $('shoot').addEventListener(n, () => { stick.fire = false; $('shoot').classList.remove('down'); });
 }
 $('shoot').addEventListener('pointerdown', e => {
@@ -921,7 +940,7 @@ function sendState() {
 // -- host side --
 function holdRemote(t) {       // the host has placed the guest's tank: older reports no longer count
   if (net.role !== 'host' || t.i !== 1) return;
-  net.epoch++; net.target = { x: t.x, y: t.y, a: t.a }; net.aim = t.a; net.wantFire = false;
+  net.epoch++; net.target = { x: t.x, y: t.y, a: t.a }; net.aim = t.a; net.placed = performance.now(); net.wantFire = false;
 }
 function followRemote(t, dt) { if (net.target) glide(t, net.target, dt); }
 function remoteFires(t) {
@@ -946,8 +965,9 @@ function hearGuest(p) {
   if (epoch === net.epoch && phase === 'play') {
     const to = { x: num(x / 10, 0, W), y: num(y / 10, 0, H), a: num(a / 1000, -1e6, 1e6), ...heading(vx, vy, w) };
     const jump = Math.hypot(to.x - net.target.x, to.y - net.target.y);
-    if (jump > 150) holdRemote(tanks[1]);             // impossible move: put the tank back
-    else if (!solid(Math.floor(to.x / C), Math.floor(to.y / C))) { pushOut(to); net.target = to; net.aim = to.a; }
+    const gap = Math.min(LOST_AFTER, performance.now() - (net.placed || 0)) / 1000;
+    if (jump > 100 + 260 * gap) holdRemote(tanks[1]);   // further than a tank can drive in that time: put it back
+    else if (!solid(Math.floor(to.x / C), Math.floor(to.y / C))) { pushOut(to); net.target = to; net.aim = to.a; net.placed = performance.now(); }
   }
   net.held = !!fireHeld;
   if (taps !== net.seenTaps) { net.seenTaps = taps; if (phase === 'play') net.wantFire = true; }
