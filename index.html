@@ -525,7 +525,7 @@ const FX = {
   spark: (x, y) => burst(x, y, ['#fff3c4', '#ffd23f', '#ff8a3d'], 12, 150, 0.35),
   block: (x, y) => { burst(x, y, [POWER.shield.color], 16, 170, 0.4); sound.ping(); },
   hit: () => { shake = CONFIG.shake; sound.hit(); },
-  boom: (x, y, i) => { shake = CONFIG.shake * 2; sound.boom(); burst(x, y, ['#fff3c4', '#ffd23f', '#ff8a3d', SKIN[i].main, SKIN[i].dark], 60, 260, 0.9); },
+  boom: (x, y, i) => { shake = CONFIG.shake * 2; sound.boom(); sound.death(); burst(x, y, ['#fff3c4', '#ffd23f', '#ff8a3d', SKIN[i].main, SKIN[i].dark], 60, 260, 0.9); },
   power: (x, y, i) => { burst(x, y, [Object.values(POWER)[i].color], 14, 120, 0.4); sound.power(); },
   empty: (x, y, i) => { if (net.role === 'local' || net.me === i) sound.empty(); },
   crumble: (x, y, i) => burst(x, y, i ? ['#c9803f', '#e0a063'] : ['#d8cabb', '#9a8a80'], 6, 100, 0.5),
@@ -544,8 +544,27 @@ function fx(name, x = 0, y = 0, i = 0) {
 const sound = {
   ctx: null, muted: false,
   start() {
-    try { this.ctx ??= new (window.AudioContext || window.webkitAudioContext)(); this.ctx.resume()?.catch(() => {}); } catch { this.ctx = null; }
+    try { this.ctx ??= new (window.AudioContext || window.webkitAudioContext)(); this.ctx.resume()?.catch(() => {}); this.load(); } catch { this.ctx = null; }
   },
+  // A recorded clip, played when a tank is destroyed. The game carries on without it if it can't load.
+  clip: null, loading: false, playing: null,
+  async load() {
+    if (this.clip || this.loading) return;
+    this.loading = true;
+    try {
+      const file = await fetch('death.mp3');
+      if (file.ok) this.clip = await this.ctx.decodeAudioData(await file.arrayBuffer());
+    } catch { /* no clip */ }
+    this.loading = false;
+  },
+  death() {
+    if (!this.ctx || this.muted || !this.clip) return;
+    this.hush();               // one at a time, even if both tanks go at once
+    const s = this.ctx.createBufferSource(), g = this.ctx.createGain();
+    s.buffer = this.clip; g.gain.value = 0.8; s.connect(g); g.connect(this.ctx.destination); s.start();
+    this.playing = s;
+  },
+  hush() { try { this.playing?.stop(); } catch { /* already over */ } this.playing = null; },
   env(vol, dur, delay = 0) {
     const g = this.ctx.createGain(), t = this.ctx.currentTime + delay;
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
@@ -572,7 +591,10 @@ const sound = {
   ping() { this.tone(1300, 800, 0.06, 'triangle', 0.07); },
   brick() { this.noise(0.15, 900, 0.25); },
   hit() { this.noise(0.25, 1200, 0.35); this.tone(160, 50, 0.25, 'sawtooth', 0.12); },
-  boom() { this.noise(0.8, 700, 0.6); this.tone(110, 30, 0.7, 'sawtooth', 0.2); },
+  boom() {                     // softer under the recorded clip, so the clip stays clear
+    const k = this.clip ? 0.35 : 1;
+    this.noise(0.8, 700, 0.6 * k); this.tone(110, 30, 0.7, 'sawtooth', 0.2 * k);
+  },
   power() { [520, 660, 880].forEach((f, i) => this.tone(f, f, 0.1, 'triangle', 0.12, i * 0.07)); },
   win() { [392, 523, 659, 784].forEach((f, i) => this.tone(f, f, 0.22, 'square', 0.06, i * 0.14)); }
 };
@@ -756,7 +778,7 @@ addEventListener('keyup', e => { held.delete(e.code); if ($('screen').hidden && 
 addEventListener('blur', () => { held.clear(); letGo(); if (!paused && net.role === 'local') setPause(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && !paused) { setPause(true); sendState(); } });
 function toggleMute() {
-  sound.muted = !sound.muted;
+  sound.muted = !sound.muted; if (sound.muted) sound.hush();
   $('mute').textContent = sound.muted ? 'Unmute' : 'Mute'; $('mute').setAttribute('aria-pressed', sound.muted);
 }
 $('mute').addEventListener('click', () => { toggleMute(); $('mute').blur(); });
